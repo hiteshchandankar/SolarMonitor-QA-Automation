@@ -63,3 +63,7 @@ blob-report/
 .env
 .env.*
 !.env.example
+# Known defect execution artifacts
+/playwright-tests/known-defects.json
+/playwright-tests/known-defects-report/
+/playwright-tests/known-defects-results/

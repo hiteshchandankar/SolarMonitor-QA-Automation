@@ -3,13 +3,21 @@ import { defineConfig } from '@playwright/test';
 
 export default defineConfig({
   testDir: './tests',
+
   fullyParallel: false,
+  workers: 1,
+  retries: 0,
+
   reporter: [
     ['list'],
-    ['html', { outputFolder: 'playwright-report', open: 'never' }]
+    ['html', {
+      outputFolder: 'playwright-report',
+      open: 'never'
+    }]
   ],
+
   use: {
-    baseURL: 'http://localhost:8080',
+    baseURL: process.env.BASE_URL || 'http://localhost:8080',
     browserName: 'chromium',
     headless: true,
     screenshot: 'only-on-failure',

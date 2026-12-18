@@ -1,0 +1,255 @@
+
+name: Solar Monitor QA Automation
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  e2e-tests:
+    name: Playwright E2E Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    env:
+      CI: 'true'
+      BASE_URL: http://localhost:8080
+      PLAYWRIGHT_HTML_OPEN: never
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: playwright-tests/package-lock.json
+
+      - name: Start application
+        run: docker compose up -d --build
+
+      - name: Wait for application health check
+        run: |
+          for i in {1..60}; do
+            if curl --fail --silent --max-time 5 http://localhost:8080/Account/Login > /dev/null; then
+              echo "Application is ready."
+              exit 0
+            fi
+
+            echo "Waiting for application... Attempt $i"
+            sleep 5
+          done
+
+          echo "Application failed to start."
+          docker compose logs
+          exit 1
+
+      - name: Install npm dependencies
+        working-directory: playwright-tests
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        working-directory: playwright-tests
+        run: npx playwright install --with-deps chromium
+
+      - name: Validate TypeScript
+        working-directory: playwright-tests
+        run: npx tsc --noEmit
+
+      - name: Run regression tests
+        working-directory: playwright-tests
+        run: |
+          npx playwright test --workers=1 \
+            --grep-invert 'TC_012|TC_046|TC_072'
+
+      - name: Upload regression HTML report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: regression-html-report
+          path: playwright-tests/playwright-report/
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Upload regression screenshots and traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: regression-test-results
+          path: playwright-tests/test-results/
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Execute and validate known defects
+        id: known_defects
+        if: success()
+        working-directory: playwright-tests
+        env:
+          PLAYWRIGHT_HTML_OUTPUT_DIR: known-defects-report
+          PLAYWRIGHT_JSON_OUTPUT_NAME: known-defects.json
+        run: |
+          set +e
+
+          npx playwright test --workers=1 \
+            --grep 'TC_012|TC_046|TC_072' \
+            --reporter=list,html,json \
+            --output=known-defects-results
+
+          result=$?
+          set -e
+
+          if [ "$result" -ne 1 ]; then
+            echo "Known defect execution returned an unexpected exit code: $result"
+            exit 1
+          fi
+
+          node - <<'NODE'
+          const fs = require('node:fs');
+
+          const report = JSON.parse(
+            fs.readFileSync('known-defects.json', 'utf8')
+          );
+
+          const expectedIds = ['TC_012', 'TC_046', 'TC_072'];
+          const observed = [];
+
+          function visit(suite) {
+            for (const spec of suite.specs || []) {
+              for (const test of spec.tests || []) {
+                const id = expectedIds.find(
+                  value => spec.title.includes(value)
+                );
+
+                const errors = (test.results || []).flatMap(
+                  result => (result.errors || []).map(
+                    error => error.message || ''
+                  )
+                );
+
+                observed.push({
+                  id,
+                  title: spec.title,
+                  status: test.status,
+                  errors
+                });
+              }
+            }
+
+            for (const child of suite.suites || []) {
+              visit(child);
+            }
+          }
+
+          for (const suite of report.suites || []) {
+            visit(suite);
+          }
+
+          function matchesKnownDefect(test) {
+            if (test.status !== 'unexpected') {
+              return false;
+            }
+
+            const errors = test.errors;
+
+            switch (test.id) {
+              case 'TC_012':
+                return errors.length > 0 &&
+                  errors.every(error =>
+                    /timeout/i.test(error)
+                  ) &&
+                  errors.some(error =>
+                    error.includes('footer') &&
+                    error.includes('intercepts pointer events')
+                  );
+
+              case 'TC_046':
+                return errors.length === 1 &&
+                  errors[0].includes(
+                    'BUG-001: Viewer must not acknowledge Info alerts'
+                  ) &&
+                  errors[0].includes('toBeDisabled') &&
+                  errors[0].includes('enabled');
+
+              case 'TC_072':
+                return errors.length === 2 &&
+                  errors.some(error =>
+                    error.includes(
+                      'Unauthenticated access to /Plants/Detail/1'
+                    ) &&
+                    error.includes('toHaveURL')
+                  ) &&
+                  errors.some(error =>
+                    error.includes(
+                      'Login page should be displayed for /Plants/Detail/1'
+                    ) &&
+                    error.includes('toBeVisible')
+                  );
+
+              default:
+                return false;
+            }
+          }
+
+          const valid =
+            observed.length === expectedIds.length &&
+            expectedIds.every(id =>
+              observed.filter(test =>
+                test.id === id &&
+                matchesKnownDefect(test)
+              ).length === 1
+            ) &&
+            (report.errors || []).length === 0 &&
+            report.stats.unexpected === 3 &&
+            report.stats.skipped === 0 &&
+            report.stats.flaky === 0 &&
+            report.stats.expected === 0;
+
+          console.log(JSON.stringify(observed, null, 2));
+
+          if (!valid) {
+            console.error(
+              'Known defect results have changed. Review required.'
+            );
+            process.exit(1);
+          }
+
+          console.log(
+            'All three known application defects reproduced as documented.'
+          );
+          NODE
+
+      - name: Upload known defect HTML and JSON reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: known-defects-html-report
+          path: |
+            playwright-tests/known-defects-report/
+            playwright-tests/known-defects.json
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Upload known defect screenshots and traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: known-defects-test-results
+          path: playwright-tests/known-defects-results/
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Display Docker logs on failure
+        if: failure()
+        run: docker compose logs
+
+      - name: Stop Docker containers
+        if: always()
+        run: docker compose down -v
