@@ -841,7 +841,7 @@ To access artifacts, open the GitHub repository, select Actions, open the releva
 
 The regression command, known defect execution and JSON validation logic have been verified locally.
 
-GitHub-hosted Linux execution is pending verification at the time of writing.
+GitHub-hosted Linux execution was successful. All 72 regression tests passed, all three known defects reproduced as expected, and three report artifacts were published.
 
 ## 20. Troubleshooting
 
@@ -904,7 +904,7 @@ Do not classify unrelated failures as known application defects.
 - Chart tests validate visibility rather than pixel-level accuracy.
 - Performance, load testing and comprehensive security testing are outside the current scope.
 - The three documented application defects remain unresolved.
-- GitHub-hosted CI execution requires verification.
+- GitHub-hosted CI execution has been successfully verified.
 
 ## 22. Conclusion
 
